@@ -5,7 +5,7 @@
 use crate::strings::rs_string_to_c_ptr;
 use gvm_auth::jwt::{
     Claims, JwtDecodeSecret, JwtEncodeSecret, generate_token, generate_token_with_payload,
-    validate_token,
+    validate_token, validate_token_with_expiration,
 };
 
 use crate::set_err;
@@ -684,6 +684,63 @@ pub unsafe extern "C" fn gvm_jwt_validate_token(
             return gvm_jwt_validate_token_err_t::GVM_JWT_VALIDATE_TOKEN_ERR_VALIDATION_FAILED;
         }
     };
+
+    if !(claims_out.is_null()) {
+        unsafe {
+            let sub = match CString::new(inner_claims.get_sub()) {
+                Ok(v) => v,
+                Err(_e) => {
+                    return gvm_jwt_validate_token_err_t::GVM_JWT_VALIDATE_TOKEN_MALFORMED_CLAIMS;
+                }
+            };
+            let c_claims = gvm_jwt_claims {
+                c: inner_claims,
+                sub: sub.into_raw(),
+            };
+            let boxed_claims = Box::<gvm_jwt_claims>::new(c_claims);
+            *claims_out = Box::<gvm_jwt_claims>::into_raw(boxed_claims);
+        }
+    }
+
+    gvm_jwt_validate_token_err_t::GVM_JWT_VALIDATE_TOKEN_ERR_OK
+}
+
+/// Validate a JWT with a given secret and optionally check its expiration.
+///
+/// If a non-null claims_out pointer is also given, the referenced struct
+/// will be updated with the claims from the token if it is valid.
+///
+/// # Safety
+/// Pointers must be valid or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gvm_jwt_validate_token_with_expiration(
+    secret: gvm_jwt_decode_secret_t,
+    token: *const c_char,
+    claims_out: *mut gvm_jwt_claims_t,
+    validate_expiration: bool,
+) -> gvm_jwt_validate_token_err_t {
+    if secret.is_null() {
+        return gvm_jwt_validate_token_err_t::GVM_JWT_VALIDATE_TOKEN_ERR_NO_SECRET;
+    }
+
+    if token.is_null() {
+        return gvm_jwt_validate_token_err_t::GVM_JWT_VALIDATE_TOKEN_ERR_NO_TOKEN;
+    }
+
+    let rs_secret: &JwtDecodeSecret = unsafe { &(*secret).s };
+    let token_cstr = unsafe { CStr::from_ptr(token) };
+    let token_str = match token_cstr.to_str() {
+        Ok(s) => s.to_string(),
+        Err(_e) => return gvm_jwt_validate_token_err_t::GVM_JWT_VALIDATE_TOKEN_ERR_NO_TOKEN,
+    };
+
+    let inner_claims: Claims =
+        match validate_token_with_expiration(rs_secret, &token_str, validate_expiration) {
+            Ok(v) => v,
+            Err(_e) => {
+                return gvm_jwt_validate_token_err_t::GVM_JWT_VALIDATE_TOKEN_ERR_VALIDATION_FAILED;
+            }
+        };
 
     if !(claims_out.is_null()) {
         unsafe {
