@@ -116,11 +116,20 @@ pub fn validate_token(
     secret: &JwtDecodeSecret,
     token: &str,
 ) -> Result<Claims, jsonwebtoken::errors::Error> {
-    let (decoding_key, validation) = match secret {
+    validate_token_with_expiration(secret, token, true)
+}
+
+pub fn validate_token_with_expiration(
+    secret: &JwtDecodeSecret,
+    token: &str,
+    validate_exp: bool,
+) -> Result<Claims, jsonwebtoken::errors::Error> {
+    let (decoding_key, mut validation) = match secret {
         JwtDecodeSecret::SharedSecret(key, alg) => (key, Validation::new(*alg)),
         JwtDecodeSecret::RsaKey(key, alg) => (key, Validation::new(*alg)),
         JwtDecodeSecret::EcdsaKey(key, alg) => (key, Validation::new(*alg)),
     };
+    validation.validate_exp = validate_exp;
     let token_data = jsonwebtoken::decode::<Claims>(token, decoding_key, &validation)?;
     Ok(token_data.claims)
 }
@@ -245,6 +254,38 @@ mod tests {
         let token = generate_token(&encode_secret, &claims).expect("Failed to generate token");
         let result = validate_token(&decode_secret, &token);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_validate_token_with_expiration_true() {
+        let secret = "my_secret".to_string();
+        let decode_secret =
+            JwtDecodeSecret::from_shared_secret(&secret).expect("Failed to create decode secret");
+        let encode_secret =
+            JwtEncodeSecret::from_shared_secret(&secret).expect("Failed to create encode secret");
+        let claims = Claims::new("test_user".to_string(), Duration::seconds(10));
+        let token = generate_token(&encode_secret, &claims).expect("Failed to generate token");
+        let decoded_claims = validate_token_with_expiration(&decode_secret, &token, true)
+            .expect("Failed to validate token");
+        assert_eq!(decoded_claims.sub, claims.sub);
+        assert_eq!(decoded_claims.exp, claims.exp);
+        assert_eq!(decoded_claims.iat, claims.iat);
+    }
+
+    #[test]
+    fn test_validate_token_expiration_false_with_expired_token() {
+        let secret = "my_secret".to_string();
+        let decode_secret =
+            JwtDecodeSecret::from_shared_secret(&secret).expect("Failed to create decode secret");
+        let encode_secret =
+            JwtEncodeSecret::from_shared_secret(&secret).expect("Failed to create encode secret");
+        let claims = Claims::new("test_user".to_string(), Duration::seconds(-100));
+        let token = generate_token(&encode_secret, &claims).expect("Failed to generate token");
+        let decoded_claims = validate_token_with_expiration(&decode_secret, &token, false)
+            .expect("Failed to validate token");
+        assert_eq!(decoded_claims.sub, claims.sub);
+        assert_eq!(decoded_claims.exp, claims.exp);
+        assert_eq!(decoded_claims.iat, claims.iat);
     }
 
     #[test]
