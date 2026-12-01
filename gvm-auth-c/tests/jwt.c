@@ -341,6 +341,147 @@ Ensure (jwt, rejects_null_secret_or_token)
   gvm_auth_str_free (token);
 }
 
+Ensure (jwt, can_validate_token_with_expiration_option)
+{
+  gvm_jwt_encode_secret_t enc_secret;
+  gvm_jwt_decode_secret_t dec_secret;
+  char *token;
+
+  enc_secret = gvm_jwt_new_shared_encode_secret ("ABCDEF", NULL);
+  dec_secret = gvm_jwt_new_shared_decode_secret ("ABCDEF", NULL);
+  assert_that (enc_secret, is_not_null);
+  assert_that (dec_secret, is_not_null);
+  token = gvm_jwt_generate_token (enc_secret, "testuser", 600, NULL);
+  assert_that (token, is_not_null);
+
+  for (int validate_expiration = 0; validate_expiration <= 1;
+       validate_expiration++)
+    {
+      gvm_jwt_claims_t claims = NULL;
+
+      assert_that (gvm_jwt_validate_token_with_expiration (
+                     dec_secret, token, NULL, validate_expiration),
+                   is_equal_to (GVM_JWT_VALIDATE_TOKEN_ERR_OK));
+      assert_that (gvm_jwt_validate_token_with_expiration (
+                     dec_secret, token, &claims, validate_expiration),
+                   is_equal_to (GVM_JWT_VALIDATE_TOKEN_ERR_OK));
+      assert_that (claims, is_not_null);
+      assert_that (gvm_jwt_claims_get_sub (claims),
+                   is_equal_to_string ("testuser"));
+      assert_that (gvm_jwt_claims_get_exp (claims)
+                     - gvm_jwt_claims_get_iat (claims),
+                   is_equal_to (600));
+      gvm_jwt_claims_free (claims);
+    }
+
+  gvm_auth_str_free (token);
+  gvm_jwt_encode_secret_free (enc_secret);
+  gvm_jwt_decode_secret_free (dec_secret);
+}
+
+Ensure (jwt, can_validate_expired_token_when_expiration_disabled)
+{
+  gvm_jwt_encode_secret_t enc_secret;
+  gvm_jwt_decode_secret_t dec_secret;
+  gvm_jwt_claims_t claims = NULL;
+  char *token;
+
+  enc_secret = gvm_jwt_new_shared_encode_secret ("ABCDEF", NULL);
+  dec_secret = gvm_jwt_new_shared_decode_secret ("ABCDEF", NULL);
+  assert_that (enc_secret, is_not_null);
+  assert_that (dec_secret, is_not_null);
+  token = gvm_jwt_generate_token (enc_secret, "testuser", -600, NULL);
+  assert_that (token, is_not_null);
+
+  assert_that (gvm_jwt_validate_token_with_expiration (
+                 dec_secret, token, &claims, true),
+               is_equal_to (GVM_JWT_VALIDATE_TOKEN_ERR_VALIDATION_FAILED));
+  assert_that (claims, is_null);
+  assert_that (gvm_jwt_validate_token_with_expiration (
+                 dec_secret, token, NULL, false),
+               is_equal_to (GVM_JWT_VALIDATE_TOKEN_ERR_OK));
+  assert_that (gvm_jwt_validate_token_with_expiration (
+                 dec_secret, token, &claims, false),
+               is_equal_to (GVM_JWT_VALIDATE_TOKEN_ERR_OK));
+  assert_that (claims, is_not_null);
+  assert_that (gvm_jwt_claims_get_sub (claims),
+               is_equal_to_string ("testuser"));
+  assert_that (gvm_jwt_claims_get_iat (claims)
+                 - gvm_jwt_claims_get_exp (claims),
+               is_equal_to (600));
+
+  gvm_jwt_claims_free (claims);
+  gvm_auth_str_free (token);
+  gvm_jwt_encode_secret_free (enc_secret);
+  gvm_jwt_decode_secret_free (dec_secret);
+}
+
+Ensure (jwt, expiration_option_preserves_signature_validation)
+{
+  gvm_jwt_encode_secret_t enc_secret;
+  gvm_jwt_decode_secret_t dec_secret;
+  const int durations[] = {600, -600};
+
+  enc_secret = gvm_jwt_new_shared_encode_secret ("ABCDEF", NULL);
+  dec_secret = gvm_jwt_new_shared_decode_secret ("WRONG_SECRET", NULL);
+  assert_that (enc_secret, is_not_null);
+  assert_that (dec_secret, is_not_null);
+
+  for (size_t i = 0; i < sizeof (durations) / sizeof (durations[0]); i++)
+    {
+      char *token =
+        gvm_jwt_generate_token (enc_secret, "testuser", durations[i], NULL);
+      assert_that (token, is_not_null);
+
+      for (int validate_expiration = 0; validate_expiration <= 1;
+           validate_expiration++)
+        {
+          gvm_jwt_claims_t claims = NULL;
+          assert_that (gvm_jwt_validate_token_with_expiration (
+                         dec_secret, token, &claims, validate_expiration),
+                       is_equal_to (
+                         GVM_JWT_VALIDATE_TOKEN_ERR_VALIDATION_FAILED));
+          assert_that (claims, is_null);
+        }
+      gvm_auth_str_free (token);
+    }
+
+  gvm_jwt_encode_secret_free (enc_secret);
+  gvm_jwt_decode_secret_free (dec_secret);
+}
+
+Ensure (jwt, expiration_option_rejects_missing_or_invalid_input)
+{
+  gvm_jwt_decode_secret_t dec_secret;
+  const char invalid_utf8[] = {(char) 0xff, '\0'};
+
+  dec_secret = gvm_jwt_new_shared_decode_secret ("ABCDEF", NULL);
+  assert_that (dec_secret, is_not_null);
+
+  for (int validate_expiration = 0; validate_expiration <= 1;
+       validate_expiration++)
+    {
+      gvm_jwt_claims_t claims = NULL;
+
+      assert_that (gvm_jwt_validate_token_with_expiration (
+                     NULL, "token", &claims, validate_expiration),
+                   is_equal_to (GVM_JWT_VALIDATE_TOKEN_ERR_NO_SECRET));
+      assert_that (gvm_jwt_validate_token_with_expiration (
+                     dec_secret, NULL, &claims, validate_expiration),
+                   is_equal_to (GVM_JWT_VALIDATE_TOKEN_ERR_NO_TOKEN));
+      assert_that (gvm_jwt_validate_token_with_expiration (
+                     dec_secret, invalid_utf8, &claims, validate_expiration),
+                   is_equal_to (GVM_JWT_VALIDATE_TOKEN_ERR_NO_TOKEN));
+      assert_that (gvm_jwt_validate_token_with_expiration (
+                     dec_secret, "not-a-jwt", &claims, validate_expiration),
+                   is_equal_to (
+                     GVM_JWT_VALIDATE_TOKEN_ERR_VALIDATION_FAILED));
+      assert_that (claims, is_null);
+    }
+
+  gvm_jwt_decode_secret_free (dec_secret);
+}
+
 Ensure (jwt, can_generate_payload_tokens_from_agent_control_vectors)
 {
   const struct
@@ -567,6 +708,13 @@ main (int argc, char **argv)
   add_test_with_context (suite, jwt, can_get_token_claims);
   add_test_with_context (suite, jwt, rejects_expired_token);
   add_test_with_context (suite, jwt, rejects_null_secret_or_token);
+  add_test_with_context (suite, jwt, can_validate_token_with_expiration_option);
+  add_test_with_context (
+    suite, jwt, can_validate_expired_token_when_expiration_disabled);
+  add_test_with_context (suite, jwt,
+                         expiration_option_preserves_signature_validation);
+  add_test_with_context (suite, jwt,
+                         expiration_option_rejects_missing_or_invalid_input);
 
   add_test_with_context (
     suite, jwt, can_generate_payload_tokens_from_agent_control_vectors);
